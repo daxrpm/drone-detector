@@ -1,0 +1,211 @@
+"""Application settings loaded from environment variables and .env file.
+
+Uses Pydantic Settings for strict typing and validation.
+All sensitive values (API keys, passwords) come only from environment.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from drone_detector.core.domain import BackendType, CameraType, RunMode
+
+
+class CameraSettings(BaseSettings):
+    """Camera source configuration."""
+
+    model_config = SettingsConfigDict(env_prefix="CAMERA_", extra="ignore")
+
+    type: CameraType = CameraType.WEBCAM
+    device_index: int = 0  # For webcam
+    rtsp_url: str = ""  # For IP cameras: rtsp://user:pass@host/stream
+    http_url: str = ""  # For HTTP MJPEG streams
+    name: str = "Main Camera"
+    id: str = "cam0"
+    reconnect_attempts: int = 10
+    reconnect_delay_seconds: float = 5.0
+    frame_width: int = 0  # 0 = use camera default
+    frame_height: int = 0  # 0 = use camera default
+    fps_cap: int = 30  # Max FPS to process (reduces CPU load)
+
+
+class DetectionSettings(BaseSettings):
+    """Detection model configuration."""
+
+    model_config = SettingsConfigDict(env_prefix="DETECTION_", extra="ignore")
+
+    backend: BackendType = BackendType.ONNX
+    model_path: str = ""  # Empty = auto-download yolo11s
+    model_variant: Literal["yolo11n", "yolo11s", "yolo11m"] = "yolo11s"
+    confidence_threshold: float = Field(default=0.45, ge=0.1, le=1.0)
+    iou_threshold: float = Field(default=0.45, ge=0.1, le=1.0)
+    input_size: int = Field(default=640, ge=320, le=1280)
+    device: str = "cpu"  # "cpu", "cuda:0", "mps", etc.
+    # Drone class IDs in the model. For COCO-pretrained use 4 (airplane).
+    # After fine-tuning on drone dataset, typically class 0.
+    drone_class_ids: list[int] = Field(default_factory=lambda: [0])
+    # Enable SAHI-style tiled inference for small/distant drones
+    use_tiling: bool = False
+    tile_size: int = 640
+    tile_overlap: float = 0.2
+    # Number of inference threads (ONNX/OpenVINO)
+    num_threads: int = 0  # 0 = auto
+
+
+class AlertSettings(BaseSettings):
+    """Alert throttling and behavior configuration."""
+
+    model_config = SettingsConfigDict(env_prefix="ALERT_", extra="ignore")
+
+    # Minimum seconds between WhatsApp alerts per camera
+    cooldown_seconds: float = Field(default=30.0, ge=1.0)
+    # Send annotated image with alert? (false = text only)
+    send_image: bool = True
+    # Maximum image JPEG quality (1-95)
+    image_quality: int = Field(default=75, ge=1, le=95)
+    # Minimum confidence to trigger an alert
+    min_confidence: float = Field(default=0.50, ge=0.1, le=1.0)
+    # Minimum detections to trigger alert (avoid single-frame false positives)
+    min_detections: int = Field(default=1, ge=1)
+
+
+class WhatsAppSettings(BaseSettings):
+    """Evolution API v2 WhatsApp notification settings."""
+
+    model_config = SettingsConfigDict(env_prefix="WHATSAPP_", extra="ignore")
+
+    enabled: bool = True
+    evolution_api_url: str = ""  # e.g. https://evolution.myserver.com
+    api_key: SecretStr = SecretStr("")
+    instance_name: str = ""  # Evolution API instance name
+    # Group JID for alerts: format 120363XXXXXXXXX@g.us
+    group_jid: str = ""
+    # Optional: also send to individual numbers (comma-separated)
+    individual_numbers: list[str] = Field(default_factory=list)
+    # HTTP request timeout seconds
+    request_timeout_seconds: float = 10.0
+    # Max retries on transient failure
+    max_retries: int = 3
+
+    @field_validator("evolution_api_url", mode="before")
+    @classmethod
+    def strip_trailing_slash(cls, v: str) -> str:
+        return v.rstrip("/")
+
+
+class DisplaySettings(BaseSettings):
+    """Display window configuration."""
+
+    model_config = SettingsConfigDict(env_prefix="DISPLAY_", extra="ignore")
+
+    # Draw bounding boxes on frames
+    show_bboxes: bool = True
+    # Show confidence scores
+    show_confidence: bool = True
+    # Show FPS counter
+    show_fps: bool = True
+    # Window title
+    window_title: str = "Drone Detector"
+    # Scale factor for display (1.0 = original size)
+    scale: float = 1.0
+
+
+class LoggingSettings(BaseSettings):
+    """Logging configuration."""
+
+    model_config = SettingsConfigDict(env_prefix="LOG_", extra="ignore")
+
+    level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    # Log file path (empty = stdout only)
+    file_path: str = ""
+    # Rotate log file at this size in MB
+    max_file_mb: int = 50
+    # Keep this many rotated log files
+    backup_count: int = 5
+    # Use JSON format (better for log aggregators)
+    json_format: bool = False
+
+
+class AppSettings(BaseSettings):
+    """Root application settings.
+
+    Reads from environment variables and optional .env file.
+    Nested settings use their own env prefixes.
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        env_prefix="APP_",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    run_mode: RunMode = RunMode.DESKTOP
+    # Models directory for caching downloaded weights
+    models_dir: Path = Path("models")
+    # Data directory for logs, snapshots, etc.
+    data_dir: Path = Path("data")
+
+    camera: CameraSettings = Field(default_factory=CameraSettings)
+    detection: DetectionSettings = Field(default_factory=DetectionSettings)
+    alert: AlertSettings = Field(default_factory=AlertSettings)
+    whatsapp: WhatsAppSettings = Field(default_factory=WhatsAppSettings)
+    display: DisplaySettings = Field(default_factory=DisplaySettings)
+    logging: LoggingSettings = Field(default_factory=LoggingSettings)
+
+    @model_validator(mode="after")
+    def ensure_directories(self) -> AppSettings:
+        self.models_dir.mkdir(parents=True, exist_ok=True)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        return self
+
+    @model_validator(mode="after")
+    def validate_whatsapp_if_enabled(self) -> AppSettings:
+        if self.whatsapp.enabled:
+            missing = []
+            if not self.whatsapp.evolution_api_url:
+                missing.append("WHATSAPP_EVOLUTION_API_URL")
+            if not self.whatsapp.api_key.get_secret_value():
+                missing.append("WHATSAPP_API_KEY")
+            if not self.whatsapp.instance_name:
+                missing.append("WHATSAPP_INSTANCE_NAME")
+            if not self.whatsapp.group_jid:
+                missing.append("WHATSAPP_GROUP_JID")
+            if missing:
+                import warnings
+
+                warnings.warn(
+                    f"WhatsApp notifications enabled but missing: {', '.join(missing)}. "
+                    "Notifications will be disabled.",
+                    stacklevel=2,
+                )
+                object.__setattr__(
+                    self.whatsapp,
+                    "__dict__",
+                    {**self.whatsapp.__dict__, "enabled": False},
+                )
+        return self
+
+
+def load_settings() -> AppSettings:
+    """Load and validate all application settings.
+
+    Reads from .env file and environment variables.
+    Exits with descriptive error on validation failure.
+    """
+    try:
+        return AppSettings(
+            camera=CameraSettings(),
+            detection=DetectionSettings(),
+            alert=AlertSettings(),
+            whatsapp=WhatsAppSettings(),
+            display=DisplaySettings(),
+            logging=LoggingSettings(),
+        )
+    except Exception as exc:
+        raise SystemExit(f"Configuration error: {exc}") from exc

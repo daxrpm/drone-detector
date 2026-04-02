@@ -1,0 +1,79 @@
+[project]
+name = "drone-detector"
+version = "1.0.0"
+description = "Real-time drone detection system with YOLO11 + ONNX/OpenVINO, IP camera support, and WhatsApp alerts via Evolution API v2"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [{ name = "Drone Detector" }]
+
+dependencies = [
+    # Core detection - YOLO11
+    "ultralytics>=8.3.0",
+    # ONNX runtime for CPU/GPU inference
+    "onnxruntime>=1.21.0",
+    # OpenCV for camera capture and display
+    "opencv-python-headless>=4.10.0",
+    # HTTP client for Evolution API v2
+    "httpx>=0.28.0",
+    # Configuration management
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.7.0",
+    # Async support
+    "anyio>=4.8.0",
+    # Structured logging
+    "structlog>=24.4.0",
+    # Environment variable loading
+    "python-dotenv>=1.0.0",
+    # Image encoding for WhatsApp media
+    "Pillow>=11.0.0",
+    # YAML config support
+    "PyYAML>=6.0.2",
+    # Rich terminal output
+    "rich>=13.9.0",
+    # Click for CLI
+    "click>=8.1.8",
+]
+
+[project.optional-dependencies]
+openvino = [
+    "openvino>=2025.1.0",
+]
+gpu = [
+    "onnxruntime-gpu>=1.21.0",
+]
+dev = [
+    "ruff>=0.9.0",
+    "mypy>=1.14.0",
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.25.0",
+    "pytest-cov>=6.0.0",
+]
+
+[project.scripts]
+drone-detector = "drone_detector.main:cli"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/drone_detector"]
+
+[tool.ruff]
+line-length = 100
+src = ["src"]
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "UP", "ANN", "B", "C4", "SIM", "RUF"]
+ignore = ["ANN101", "ANN102", "ANN401"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
