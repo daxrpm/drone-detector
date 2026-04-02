@@ -74,16 +74,17 @@ def run_command(ctx: click.Context) -> None:
     import os
 
     obj = ctx.obj or {}
-    obj.get("env_file", ".env")
+    env_file = obj.get("env_file", ".env")
 
-    # Load settings (reads .env file)
+    # Apply CLI overrides to os.environ BEFORE load_settings
+    # (load_settings calls load_dotenv with override=False, so env-vars win)
     _set_env_overrides(obj)
 
     from drone_detector.config.settings import load_settings
     from drone_detector.core.factory import build_pipeline
     from drone_detector.utils.logging import setup_logging
 
-    settings = load_settings()
+    settings = load_settings(env_file=env_file)
 
     # Apply CLI overrides
     if obj.get("mode"):
@@ -131,7 +132,7 @@ def health_command(api_url: str | None) -> None:
 
     from drone_detector.config.settings import load_settings
 
-    settings = load_settings()
+    settings = load_settings(env_file=".env")
 
     table = Table(title="Drone Detector Health Check")
     table.add_column("Component", style="cyan")
@@ -201,7 +202,7 @@ def export_model_command(variant: str, export_format: str) -> None:
 
     from drone_detector.config.settings import load_settings
 
-    settings = load_settings()
+    settings = load_settings(env_file=".env")
 
     console.print(f"[cyan]Exporting {variant} to {export_format}...[/cyan]")
 

@@ -184,20 +184,37 @@ class AppSettings(BaseSettings):
                     "Notifications will be disabled.",
                     stacklevel=2,
                 )
-                object.__setattr__(
-                    self.whatsapp,
-                    "__dict__",
-                    {**self.whatsapp.__dict__, "enabled": False},
-                )
+                # Pydantic v2: use model_copy to produce a new instance with
+                # enabled=False, then replace the field on self.
+                disabled_wa = self.whatsapp.model_copy(update={"enabled": False})
+                object.__setattr__(self, "whatsapp", disabled_wa)
         return self
 
 
-def load_settings() -> AppSettings:
+def load_settings(env_file: str = ".env") -> AppSettings:
     """Load and validate all application settings.
 
-    Reads from .env file and environment variables.
-    Exits with descriptive error on validation failure.
+    Loads the .env file into os.environ FIRST (with override=False so
+    real environment variables always win), then instantiates each
+    pydantic-settings sub-class so they all read from the same
+    populated os.environ.  This is necessary because pydantic-settings
+    v2 does NOT propagate env_file from a parent BaseSettings to nested
+    sub-settings instances that are created via default_factory.
+
+    Args:
+        env_file: Path to the .env file (default: ".env").
+
+    Raises:
+        SystemExit: On configuration validation failure.
     """
+    # Step 1 — populate os.environ from the .env file so every
+    # BaseSettings sub-class can read it regardless of its own
+    # model_config.  override=False means real env-vars always win.
+    from dotenv import load_dotenv
+
+    load_dotenv(env_file, override=False)
+
+    # Step 2 — instantiate sub-settings (they now read from os.environ)
     try:
         return AppSettings(
             camera=CameraSettings(),
