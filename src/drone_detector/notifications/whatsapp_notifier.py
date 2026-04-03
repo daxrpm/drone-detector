@@ -53,6 +53,29 @@ def _format_alert_message(event: AlertEvent) -> str:
     return "\n".join(lines)
 
 
+def _mask_recipient(recipient: str) -> str:
+    """Mask recipient identifiers for safe logs.
+
+    Examples:
+        120363XXXXXXXXXX@g.us -> 1203***XXXX@g.us
+        593XXXXXXXXX -> 593***XXXX
+    """
+    text = recipient.strip()
+    if not text:
+        return "***"
+
+    if "@" in text:
+        jid, domain = text.split("@", 1)
+        if len(jid) <= 6:
+            return f"***@{domain}"
+        return f"{jid[:4]}***{jid[-4:]}@{domain}"
+
+    digits = text
+    if len(digits) <= 6:
+        return "***"
+    return f"{digits[:3]}***{digits[-4:]}"
+
+
 class WhatsAppNotifier(INotifier):
     """WhatsApp notifier via Evolution API v2.
 
@@ -70,7 +93,6 @@ class WhatsAppNotifier(INotifier):
         self._log = logger.bind(
             component="WhatsAppNotifier",
             instance=whatsapp_settings.instance_name,
-            group=whatsapp_settings.group_jid,
         )
         self._client = EvolutionApiClient(
             base_url=whatsapp_settings.evolution_api_url,
@@ -128,7 +150,7 @@ class WhatsAppNotifier(INotifier):
                 except Exception as exc:
                     self._log.error(
                         "Failed to send alert to recipient",
-                        recipient=recipient,
+                        recipient=_mask_recipient(recipient),
                         error=str(exc),
                         exc_info=True,
                     )
@@ -176,7 +198,7 @@ class WhatsAppNotifier(INotifier):
                 )
                 self._log.info(
                     "Alert image sent",
-                    recipient=recipient,
+                    recipient=_mask_recipient(recipient),
                     drone_count=event.drone_count,
                     confidence=f"{event.best_confidence:.2f}",
                 )
@@ -191,14 +213,14 @@ class WhatsAppNotifier(INotifier):
                 )
                 self._log.info(
                     "Alert text sent",
-                    recipient=recipient,
+                    recipient=_mask_recipient(recipient),
                     drone_count=event.drone_count,
                 )
             return True
         except NotificationError as exc:
             self._log.error(
                 "Alert send failed after retries",
-                recipient=recipient,
+                recipient=_mask_recipient(recipient),
                 error=str(exc),
             )
             return False

@@ -75,10 +75,13 @@ def _build_display(settings: AppSettings) -> IDisplay | None:
 def _build_notifier(settings: AppSettings) -> INotifier:
     """Build the notification adapter."""
     if settings.whatsapp.enabled:
+        recipient_count = (1 if settings.whatsapp.group_jid else 0) + len(
+            settings.whatsapp.individual_numbers
+        )
         logger.info(
             "Building WhatsApp notifier",
             instance=settings.whatsapp.instance_name,
-            group=settings.whatsapp.group_jid,
+            recipient_count=recipient_count,
         )
         return WhatsAppNotifier(settings.whatsapp, settings.alert)
     else:

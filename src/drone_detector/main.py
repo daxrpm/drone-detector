@@ -310,11 +310,10 @@ def _print_startup_banner(settings: object) -> None:
     assert isinstance(settings, AppSettings)
 
     if settings.whatsapp.enabled:
-        recipients: list[str] = []
-        if settings.whatsapp.group_jid:
-            recipients.append(settings.whatsapp.group_jid)
-        recipients.extend(settings.whatsapp.individual_numbers)
-        recipient_text = ", ".join(recipients) if recipients else "(sin destinatarios)"
+        group_count = 1 if settings.whatsapp.group_jid else 0
+        direct_count = len(settings.whatsapp.individual_numbers)
+        total = group_count + direct_count
+        recipient_text = f"{total} destinatario(s)"
     else:
         recipient_text = "Disabled"
 
