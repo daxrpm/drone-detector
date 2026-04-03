@@ -12,6 +12,7 @@ Usage:
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import click
 from rich.console import Console
@@ -170,15 +171,23 @@ def health_command(api_url: str | None) -> None:
     table.add_row("Camera Config", "[green]OK[/green]", f"{cam_type}: {cam_source}")
 
     # Model check
-    model_path = settings.models_dir / f"{settings.detection.model_variant}.pt"
-    model_status = (
-        "[green]CACHED[/green]" if model_path.exists() else "[yellow]WILL DOWNLOAD[/yellow]"
-    )
-    table.add_row(
-        "Detection Model",
-        model_status,
-        f"{settings.detection.model_variant} ({settings.detection.backend.value})",
-    )
+    model_path_cfg = settings.detection.model_path
+    if model_path_cfg:
+        if model_path_cfg.startswith(("http://", "https://")):
+            model_status = "[yellow]REMOTE URL[/yellow]"
+            model_details = f"custom-url ({settings.detection.backend.value})"
+        else:
+            custom_path = Path(model_path_cfg)
+            model_status = "[green]FOUND[/green]" if custom_path.exists() else "[red]MISSING[/red]"
+            model_details = f"custom-path ({settings.detection.backend.value})"
+    else:
+        model_path = settings.models_dir / f"{settings.detection.model_variant}.pt"
+        model_status = (
+            "[green]CACHED[/green]" if model_path.exists() else "[yellow]WILL DOWNLOAD[/yellow]"
+        )
+        model_details = f"{settings.detection.model_variant} ({settings.detection.backend.value})"
+
+    table.add_row("Detection Model", model_status, model_details)
 
     console.print(table)
 
@@ -186,8 +195,8 @@ def health_command(api_url: str | None) -> None:
 @cli.command("export-model")
 @click.option(
     "--variant",
-    default="yolo11s",
-    type=click.Choice(["yolo11n", "yolo11s", "yolo11m"]),
+    default="yolo11x",
+    type=click.Choice(["yolo11n", "yolo11s", "yolo11m", "yolo11x"]),
     help="YOLO11 variant to export.",
 )
 @click.option(
@@ -219,6 +228,66 @@ def export_model_command(variant: str, export_format: str) -> None:
         sys.exit(1)
 
 
+@cli.command("inspect-model")
+@click.option(
+    "--model",
+    "model_path",
+    default="",
+    help="Model path or URL. Empty = use DETECTION_MODEL_PATH/settings.",
+)
+def inspect_model_command(model_path: str) -> None:
+    """Inspect class names of the active model.
+
+    Useful to verify which class ID corresponds to 'drone' and avoid
+    config mistakes such as using COCO class 0 (person).
+    """
+    from drone_detector.config.settings import load_settings
+    from drone_detector.detection.yolo_detector import Yolo11Detector
+
+    settings = load_settings(env_file=".env")
+
+    detection_settings = settings.detection
+    if model_path:
+        detection_settings = settings.detection.model_copy(update={"model_path": model_path})
+
+    # Reuse the detector's model resolver so remote URLs are cached in models/
+    # and we avoid Ultralytics defaulting to ./weights.
+    detector = Yolo11Detector(detection_settings, settings.models_dir)
+    target = str(detector.resolve_model_path())
+
+    console.print(f"[cyan]Inspecting model:[/cyan] {target}")
+    try:
+        from ultralytics import YOLO
+
+        model = YOLO(target)
+        names = dict(model.names)
+
+        table = Table(title="Model Classes")
+        table.add_column("Class ID", style="cyan")
+        table.add_column("Name", style="bold")
+
+        for idx, name in names.items():
+            table.add_row(str(idx), str(name))
+
+        drone_like = [
+            (idx, name)
+            for idx, name in names.items()
+            if any(k in str(name).lower() for k in ["drone", "uav", "quad"])
+        ]
+
+        console.print(table)
+        if drone_like:
+            console.print(f"[green]Drone-like classes:[/green] {drone_like}")
+        else:
+            console.print(
+                "[yellow]No explicit 'drone' class found in this model.[/yellow]\n"
+                "If this is COCO YOLO11, class 4 is 'airplane' (proxy), not real drone class."
+            )
+    except Exception as exc:
+        console.print(f"[red]Inspect failed:[/red] {exc}")
+        sys.exit(1)
+
+
 # ------------------------------------------------------------------
 # Helpers
 # ------------------------------------------------------------------
@@ -240,6 +309,15 @@ def _print_startup_banner(settings: object) -> None:
 
     assert isinstance(settings, AppSettings)
 
+    if settings.whatsapp.enabled:
+        recipients: list[str] = []
+        if settings.whatsapp.group_jid:
+            recipients.append(settings.whatsapp.group_jid)
+        recipients.extend(settings.whatsapp.individual_numbers)
+        recipient_text = ", ".join(recipients) if recipients else "(sin destinatarios)"
+    else:
+        recipient_text = "Disabled"
+
     console.print(
         "\n[bold cyan]🚁 DRONE DETECTOR[/bold cyan] — Starting up\n"
         f"  Mode:     [bold]{settings.run_mode.value}[/bold]\n"
@@ -248,7 +326,7 @@ def _print_startup_banner(settings: object) -> None:
         f"  Model:    [bold]{settings.detection.model_variant}[/bold] "
         f"({settings.detection.backend.value})\n"
         f"  Alerts:   [bold]{'WhatsApp' if settings.whatsapp.enabled else 'Disabled'}[/bold]"
-        f"{' → ' + settings.whatsapp.group_jid if settings.whatsapp.enabled else ''}\n"
+        f" → {recipient_text}\n"
         f"  Cooldown: [bold]{settings.alert.cooldown_seconds}s[/bold]\n"
     )
 

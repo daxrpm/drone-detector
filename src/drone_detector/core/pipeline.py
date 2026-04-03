@@ -91,6 +91,7 @@ class DetectionPipeline:
         self._alerts_failed: int = 0
         self._last_detection_time: float | None = None
         self._inference_times: list[float] = []
+        self._consecutive_valid_detections: int = 0
 
         # Asyncio loop in background thread for notifier
         self._async_loop: asyncio.AbstractEventLoop | None = None
@@ -199,13 +200,26 @@ class DetectionPipeline:
             if detection_frame.has_drones:
                 self._detections_total += detection_frame.drone_count
                 self._last_detection_time = time.monotonic()
-                self._log.info(
-                    "Drone detected",
+                best = detection_frame.best_detection
+                best_conf = best.confidence if best else 0.0
+
+                if best_conf >= self._settings.alert.min_confidence:
+                    self._consecutive_valid_detections += 1
+                else:
+                    self._consecutive_valid_detections = 0
+
+                # Keep this as debug to avoid log flooding on every frame.
+                self._log.debug(
+                    "Drone candidate detected",
                     count=detection_frame.drone_count,
-                    confidence=f"{detection_frame.best_detection.confidence:.2f}",
+                    confidence=f"{best_conf:.2f}",
+                    streak=self._consecutive_valid_detections,
+                    required_streak=self._settings.alert.confirmation_frames,
                     inference_ms=f"{detection_frame.inference_ms:.1f}",
                 )
                 self._handle_detection(detection_frame, frame)
+            else:
+                self._consecutive_valid_detections = 0
 
             # 5. Update display (desktop mode)
             if self._display is not None:
@@ -245,6 +259,23 @@ class DetectionPipeline:
                 threshold=self._settings.alert.min_confidence,
             )
             return
+
+        # Temporal confirmation (consecutive frames) to reduce false positives
+        if self._consecutive_valid_detections < self._settings.alert.confirmation_frames:
+            self._log.debug(
+                "Detection not confirmed yet",
+                streak=self._consecutive_valid_detections,
+                required=self._settings.alert.confirmation_frames,
+            )
+            return
+
+        self._log.info(
+            "Drone detection confirmed",
+            count=detection_frame.drone_count,
+            confidence=f"{best.confidence:.2f}" if best else "0.00",
+            streak=self._consecutive_valid_detections,
+            required_streak=self._settings.alert.confirmation_frames,
+        )
 
         alert = AlertEvent(
             frame_result=detection_frame,

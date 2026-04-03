@@ -25,6 +25,7 @@ env/
 
 # Models (large binary files - download on first run)
 models/
+weights/
 
 # Data directory (logs, snapshots)
 data/

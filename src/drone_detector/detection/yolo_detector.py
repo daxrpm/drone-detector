@@ -10,7 +10,9 @@ from __future__ import annotations
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlparse
 
+import httpx
 import numpy as np
 import structlog
 
@@ -45,6 +47,11 @@ _MODEL_FILES: dict[str, dict[BackendType, str]] = {
         BackendType.ONNX: "yolo11m.onnx",
         BackendType.OPENVINO: "yolo11m_openvino_model",
     },
+    "yolo11x": {
+        BackendType.PYTORCH: "yolo11x.pt",
+        BackendType.ONNX: "yolo11x.onnx",
+        BackendType.OPENVINO: "yolo11x_openvino_model",
+    },
 }
 
 
@@ -64,6 +71,7 @@ class Yolo11Detector(IDetector):
         self._models_dir = models_dir
         self._model: object | None = None
         self._class_names: dict[int, str] = {}
+        self._effective_drone_class_ids: list[int] = list(settings.drone_class_ids)
         self._log = logger.bind(
             component="Yolo11Detector",
             backend=settings.backend.value,
@@ -73,6 +81,10 @@ class Yolo11Detector(IDetector):
     # ------------------------------------------------------------------
     # IDetector interface
     # ------------------------------------------------------------------
+
+    def resolve_model_path(self) -> Path:
+        """Resolve/download the model path without loading weights."""
+        return self._resolve_model_path()
 
     def load(self) -> None:
         """Load YOLO11 model with the configured backend."""
@@ -93,10 +105,18 @@ class Yolo11Detector(IDetector):
             # Extract class names from model
             if hasattr(yolo, "names"):
                 self._class_names = dict(yolo.names)
+
+            # Auto-map class id when model explicitly has a 'drone' class.
+            # This protects against config mismatch when switching from COCO
+            # (airplane class 4) to a fine-tuned single-class drone model
+            # (typically class 0 = drone).
+            self._effective_drone_class_ids = self._resolve_effective_drone_classes()
+
             self._log.info(
                 "Model loaded successfully",
                 num_classes=len(self._class_names),
                 class_names=list(self._class_names.values())[:10],
+                drone_class_ids=self._effective_drone_class_ids,
             )
         except ImportError as exc:
             raise ModelLoadError(
@@ -158,7 +178,7 @@ class Yolo11Detector(IDetector):
                 timestamp=timestamp,
             )
             for box in raw_detections
-            if int(box.cls[0]) in self._settings.drone_class_ids
+            if int(box.cls[0]) in self._effective_drone_class_ids
             and float(box.conf[0]) >= self._settings.confidence_threshold
         )
 
@@ -225,6 +245,9 @@ class Yolo11Detector(IDetector):
     def _resolve_model_path(self) -> Path:
         """Resolve the model file path, downloading if necessary."""
         if self._settings.model_path:
+            if self._is_url(self._settings.model_path):
+                return self._download_remote_model(self._settings.model_path)
+
             custom_path = Path(self._settings.model_path)
             if not custom_path.exists():
                 raise ModelLoadError(
@@ -242,6 +265,82 @@ class Yolo11Detector(IDetector):
         # If not present, Ultralytics will auto-download to models_dir
         # We need to set the working directory so it downloads there
         return model_path
+
+    def _resolve_effective_drone_classes(self) -> list[int]:
+        """Resolve final class IDs used for detection filtering.
+
+        If the loaded model has an explicit class named ``drone``, we trust the
+        model metadata and auto-switch to that class id. This avoids silent
+        misses when users keep COCO-style ids while loading a custom drone model.
+        """
+        configured = list(self._settings.drone_class_ids)
+
+        if not self._class_names:
+            return configured
+
+        normalized = {idx: str(name).strip().lower() for idx, name in self._class_names.items()}
+        drone_ids = [idx for idx, name in normalized.items() if name == "drone"]
+
+        if drone_ids and not any(idx in configured for idx in drone_ids):
+            self._log.warning(
+                "Model contains explicit 'drone' class; overriding configured class ids",
+                configured_ids=configured,
+                inferred_drone_ids=drone_ids,
+            )
+            return drone_ids
+
+        return configured
+
+    @staticmethod
+    def _is_url(value: str) -> bool:
+        """Return True if value is an HTTP/HTTPS URL."""
+        parsed = urlparse(value)
+        return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+    def _download_remote_model(self, url: str) -> Path:
+        """Download remote model file to models directory if missing.
+
+        Uses a deterministic local filename derived from URL basename.
+        If file already exists and is non-empty, it is reused.
+        """
+        parsed = urlparse(url)
+        basename = Path(parsed.path).name or "remote_model.pt"
+        # Prefix with host to avoid collisions between different sources
+        safe_host = (parsed.netloc or "remote").replace(":", "_")
+        local_path = self._models_dir / f"{safe_host}_{basename}"
+
+        if local_path.exists() and local_path.stat().st_size > 0:
+            self._log.info("Using cached remote model", path=str(local_path), source_url=url)
+            return local_path
+
+        self._models_dir.mkdir(parents=True, exist_ok=True)
+        tmp_path = local_path.with_suffix(local_path.suffix + ".part")
+        self._log.info("Downloading remote model", source_url=url, target=str(local_path))
+
+        try:
+            with httpx.stream("GET", url, follow_redirects=True, timeout=120.0) as response:
+                response.raise_for_status()
+                with tmp_path.open("wb") as f:
+                    for chunk in response.iter_bytes():
+                        if chunk:
+                            f.write(chunk)
+
+            if tmp_path.stat().st_size == 0:
+                raise ModelLoadError(url, self._settings.backend.value, "Downloaded file is empty")
+
+            tmp_path.replace(local_path)
+            self._log.info(
+                "Remote model downloaded", path=str(local_path), bytes=local_path.stat().st_size
+            )
+            return local_path
+        except Exception as exc:
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+            if isinstance(exc, ModelLoadError):
+                raise
+            raise ModelLoadError(
+                url, self._settings.backend.value, f"Remote download failed: {exc}"
+            ) from exc
 
     def _ensure_exported(self, yolo: object, source_path: Path) -> Path:
         """Export PyTorch model to ONNX or OpenVINO format if not already done.

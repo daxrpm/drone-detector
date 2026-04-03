@@ -85,7 +85,11 @@ nano .env
 CAMERA_TYPE=webcam
 CAMERA_DEVICE_INDEX=0
 DETECTION_BACKEND=onnx
-DETECTION_MODEL_VARIANT=yolo11s
+DETECTION_MODEL_VARIANT=yolo11x
+DETECTION_MODEL_PATH=https://huggingface.co/doguilmak/Drone-Detection-YOLOv11x/resolve/main/weight/best.pt
+DETECTION_DRONE_CLASS_IDS=[0]
+DETECTION_INPUT_SIZE=960
+DETECTION_USE_TILING=true
 WHATSAPP_ENABLED=false
 ```
 
@@ -121,13 +125,16 @@ All settings can be set in `.env` or as environment variables. See [`.env.exampl
 | `CAMERA_TYPE` | `webcam` | `webcam`, `ip_rtsp`, `ip_http` |
 | `CAMERA_RTSP_URL` | — | RTSP URL for IP cameras |
 | `DETECTION_BACKEND` | `onnx` | `pytorch`, `onnx`, `openvino` |
-| `DETECTION_MODEL_VARIANT` | `yolo11s` | `yolo11n`, `yolo11s`, `yolo11m` |
+| `DETECTION_MODEL_VARIANT` | `yolo11x` | `yolo11n`, `yolo11s`, `yolo11m`, `yolo11x` |
+| `DETECTION_MODEL_PATH` | HF fine-tuned drone model URL | Local path or HTTP URL |
 | `DETECTION_CONFIDENCE_THRESHOLD` | `0.45` | Detection confidence (0-1) |
 | `ALERT_COOLDOWN_SECONDS` | `30` | Seconds between WhatsApp alerts |
+| `ALERT_CONFIRMATION_FRAMES` | `4` | Consecutive detection frames required before alert |
 | `WHATSAPP_ENABLED` | `true` | Enable/disable WhatsApp |
 | `WHATSAPP_EVOLUTION_API_URL` | — | Evolution API v2 URL |
 | `WHATSAPP_API_KEY` | — | Evolution API key |
-| `WHATSAPP_GROUP_JID` | — | WhatsApp group JID |
+| `WHATSAPP_GROUP_JID` | — | WhatsApp group JID (optional if using individuals) |
+| `WHATSAPP_INDIVIDUAL_NUMBERS` | `[]` | Direct phone targets list (optional if using group) |
 
 ## IP Camera Setup (Dahua)
 
@@ -154,15 +161,33 @@ CAMERA_NAME=Dahua Exterior
 
 The first run exports the model automatically. Subsequent runs use the cached export.
 
-## Model Variants
+## Recommended Model (Real Drone Class)
+
+By default this project is configured to use:
+
+- **doguilmak/Drone-Detection-YOLOv11x**
+- Fine-tuned single class: `drone`
+- Hugging Face model URL:
+  `https://huggingface.co/doguilmak/Drone-Detection-YOLOv11x/resolve/main/weight/best.pt`
+
+Why this matters:
+
+- COCO YOLO models do **not** have a real drone class.
+- COCO class `0` is `person`, and class `4` is `airplane` (proxy only).
+- A fine-tuned drone model significantly reduces face/person false positives.
+
+The app supports remote model URLs directly (`DETECTION_MODEL_PATH=https://...`) and caches them in `models/` automatically.
+
+## Model Variants (COCO baseline)
 
 | Variant | Size | Speed (ONNX) | mAP | Best For |
 |---|---|---|---|---|
 | `yolo11n` | 10MB | ~15ms | 39.5 | Weak CPUs, fastest |
 | `yolo11s` | 36MB | ~31ms | 47.0 | **Recommended** balance |
 | `yolo11m` | 77MB | ~76ms | 51.5 | Best accuracy |
+| `yolo11x` | 218MB | ~196ms | 54.7 | Highest accuracy, heavy CPU |
 
-**Note:** These models are pre-trained on COCO (80 classes). For best drone detection accuracy, fine-tune on a drone dataset (Drone-vs-Bird, Anti-UAV). Set `DETECTION_DRONE_CLASS_IDS` to match your trained class IDs.
+**Note:** COCO models are baseline only for drones. For production drone detection, use a fine-tuned drone model (`class 0 = drone`) like the configured Hugging Face model.
 
 ## Running as a System Service (Linux)
 
@@ -210,9 +235,12 @@ uv run drone-detector --mode server
 # Check configuration and API health
 uv run drone-detector health
 
+# Inspect model classes (verify which class id is 'drone')
+uv run drone-detector inspect-model
+
 # Pre-download and export model (do this once before first run)
-uv run drone-detector export-model --variant yolo11s --format onnx
-uv run drone-detector export-model --variant yolo11s --format openvino
+uv run drone-detector export-model --variant yolo11x --format onnx
+uv run drone-detector export-model --variant yolo11x --format openvino
 ```
 
 ## WhatsApp Setup (Evolution API v2)
