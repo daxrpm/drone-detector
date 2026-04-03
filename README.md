@@ -1,4 +1,4 @@
-# 🚁 Drone Detector
+#  Drone Detector
 
 Real-time drone detection system using **YOLO11** with CPU-optimized inference via **ONNX** or **Intel OpenVINO**, supporting local webcams and IP cameras (Dahua, Hikvision, etc.), with automated **WhatsApp alerts** via [Evolution API v2](https://doc.evolution-api.com/v2/en/get-started/introduction).
 
